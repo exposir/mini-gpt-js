@@ -711,7 +711,9 @@ export async function createPoet(meta, binBuffer, chars, extras = {}) {
     return next;
   }
 
-  async function generateForm(start, { per = 5, lines = 4 } = {}, { temperature = 0.6, topK = 5, onToken } = {}) {
+  async function generateForm(start, { per = 5, lines = 4, heads = null } = {}, { temperature = 0.6, topK = 5, onToken } = {}) {
+    // heads：藏头。每句首字强制为 heads[line]（调用方保证字在词表、
+    // start === heads[0]、lines === heads.length）；句尾押韵照旧，互不冲突。
     const ids = encodeS("\n" + start);
     const explore = start.length < 2;
     const forbid = [COMMA, PERIOD, NL];
@@ -728,7 +730,10 @@ export async function createPoet(meta, binBuffer, chars, extras = {}) {
       if (col < per) {
         const isRhymePos = RHYME_IDS && line % 2 === 1 && col === per - 1;
         next = -1;
-        if (isRhymePos) {
+        if (heads && col === 0 && stoi[heads[line]] !== undefined) {
+          next = stoi[heads[line]];             // 藏头：句首直接落指定字
+        }
+        if (next < 0 && isRhymePos) {
           let allow;
           if (!anchor) {
             allow = RHYME_IDS;                  // 锚位置：只要「能押得起来」的字

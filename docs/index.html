@@ -62,6 +62,8 @@
       <option value="7-4">七言绝句 · 4句×7字</option>
       <option value="5-8">五言律诗 · 8句×5字</option>
       <option value="7-8">七言律诗 · 8句×7字</option>
+      <option value="head-5">藏头 · 五言（输入4或8字）</option>
+      <option value="head-7">藏头 · 七言（输入4或8字）</option>
     </select>
     <span style="font-size:12px;color:#a08c6e">选了体裁自动押韵</span>
     <span id="state" style="font-size:12px"></span>
@@ -193,14 +195,27 @@ window.gen = async function gen() {
   const rep = raw ? check(raw) : null;
   if (rep && missing(rep).length && !dropOK) { refreshDiag(); return; }
   const start = rep ? (dropOK ? usable(rep) : rep.map(x => x.use).join("")) : "月";
+  // 体裁："5-4" 等 → {per,lines}；"head-5|7" → 藏头（输入即藏头字）；空串 = 自由
   const fv = $("form").value;
-  const form = fv ? { per: Number(fv.split("-")[0]), lines: Number(fv.split("-")[1]) } : null;
+  let form = null;
+  if (fv.startsWith("head-")) {
+    const heads = [...start];
+    if (heads.length !== 4 && heads.length !== 8) {
+      $("out").innerHTML = '<div class="poem">藏头需要恰好 4 个字（绝句）或 8 个字（律诗），现在是 ' + heads.length + ' 个字</div>';
+      return;
+    }
+    form = { per: Number(fv.slice(5)), lines: heads.length, heads };
+  } else if (fv) {
+    form = { per: Number(fv.split("-")[0]), lines: Number(fv.split("-")[1]) };
+  }
+  // 藏头的起笔只有首字，其余字逐句落位
+  const seed = form && form.heads ? form.heads[0] : start;
   btn.disabled = true; btn.textContent = "推理中";
   out.innerHTML = "";
   const els = [0, 1, 2].map(() => { const d = document.createElement("div"); d.className = "poem"; d.dataset.t = ""; out.appendChild(d); return d; });
   let idx = 0;
   const paint = (el) => { el.innerHTML = esc(el.dataset.t).replace(/。/g, "。<br>"); };
-  const startPoem = (i) => { idx = i; els[i].dataset.t = start; paint(els[i]); };
+  const startPoem = (i) => { idx = i; els[i].dataset.t = seed; paint(els[i]); };
   const feed = (ch) => { els[idx].dataset.t += ch; paint(els[idx]); };
   // 并行流式（自由模式）：三首全量文本一起来，逐首重渲
   const feedAll = (texts) => texts.forEach((t, i) => { if (els[i]) { els[i].dataset.t = t; paint(els[i]); } });
@@ -209,7 +224,7 @@ window.gen = async function gen() {
     if (form) {
       for (let i = 0; i < 3; i++) {              // 体裁 mask 在 JS 采样层，只能逐首
         startPoem(i);
-        await p.generateForm(start, form, { onToken: feed });
+        await p.generateForm(seed, form, { onToken: feed });
       }
     } else {
       feedAll([start, start, start]);            // 三首并行：总时长 ≈ 一首

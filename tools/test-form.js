@@ -81,5 +81,22 @@ for (const f of forms) {
 }
 console.log(`\n平仄汇总：强位 ${(100 * agg.hit / agg.all).toFixed(1)}%  白脚仄 ${(100 * agg.baiHit / agg.baiAll).toFixed(1)}%  对粘 ${(100 * agg.dzHit / agg.dzAll).toFixed(1)}%`);
 console.log(`（真诗基线：强位 96.5%  白脚 94.1%）`);
-console.log(fail === 0 ? "硬断言（句长/句数/押韵）全部通过 ✓" : `${fail} 首未达标 ✗`);
+
+// ---- 藏头：每句首字必须等于指定字，押韵照旧 ----
+console.log(`\n===== 藏头 =====`);
+for (const [headStr, per] of [["春夏秋冬", 5], ["山高水长", 7]]) {
+  const heads = [...headStr];
+  const p = await poet.generateForm(heads[0], { per, lines: heads.length, heads });
+  const sentences = p.split(/[，。]/).filter(s => s.length);
+  const firsts = sentences.map(s => [...s][0]);
+  const okHead = firsts.join("") === headStr;
+  const okLen = sentences.every(s => [...s].length === per);
+  const { feet, bad } = checkRhyme(p);
+  const okRhyme = bad.length === 0;
+  if (!okHead || !okLen || !okRhyme) fail++;
+  console.log(`  ${p}`);
+  console.log(`     藏头 [${firsts.join("")}] ${okHead ? "✓" : "✗"}  句长 ${okLen ? "✓" : "✗"}  韵脚 [${feet.join(",")}] ${okRhyme ? "✓" : "✗"}`);
+}
+
+console.log(fail === 0 ? "\n硬断言（句长/句数/押韵/藏头）全部通过 ✓" : `\n${fail} 首未达标 ✗`);
 Deno.exit(fail === 0 ? 0 : 1);

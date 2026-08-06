@@ -120,6 +120,8 @@ const PAGE = `<!DOCTYPE html>
       <option value="7-4">七言绝句 · 4句×7字</option>
       <option value="5-8">五言律诗 · 8句×5字</option>
       <option value="7-8">七言律诗 · 8句×7字</option>
+      <option value="head-5">藏头 · 五言（输入4或8字）</option>
+      <option value="head-7">藏头 · 七言（输入4或8字）</option>
     </select>
     <span style="font-size:12px;color:#a08c6e">选了体裁自动押韵（韵表从 22.4 万首真诗统计而来）</span>
   </div>
@@ -264,9 +266,21 @@ window.gen = async function gen() {
   const rep = raw ? checkers[key].check(raw) : null;
   if (rep && missing(rep).length && !dropOK) { refreshDiag(); return; }   // 体检条已经把原因说清了
   const start = rep ? (dropOK ? usable(rep) : rep.map(x => x.use).join("")) : "月";
-  // 体裁："5-4" 等 → {per,lines}；空串 = 自由生成
+  // 体裁："5-4" 等 → {per,lines}；"head-5|7" → 藏头（输入即藏头字）；空串 = 自由
   const fv = document.getElementById("form").value;
-  const form = fv ? { per: Number(fv.split("-")[0]), lines: Number(fv.split("-")[1]) } : null;
+  let form = null;
+  if (fv.startsWith("head-")) {
+    const heads = [...start];
+    if (heads.length !== 4 && heads.length !== 8) {
+      document.getElementById("out").innerHTML = '<div class="poem">藏头需要恰好 4 个字（绝句）或 8 个字（律诗），现在是 ' + heads.length + ' 个字</div>';
+      return;
+    }
+    form = { per: Number(fv.slice(5)), lines: heads.length, heads };
+  } else if (fv) {
+    form = { per: Number(fv.split("-")[0]), lines: Number(fv.split("-")[1]) };
+  }
+  // 藏头的起笔只有首字，其余字逐句落位
+  const seed = form && form.heads ? form.heads[0] : start;
   btn.disabled = true; btn.textContent = "推理中";
   // 逐字流式：先摆好三个空诗笺，字来一个字填一个；每首重渲全文，
   // 诗总共不到 70 字，重渲成本可忽略。
@@ -274,9 +288,9 @@ window.gen = async function gen() {
   const els = [0, 1, 2].map(() => { const d = document.createElement("div"); d.className = "poem"; d.dataset.t = ""; out.appendChild(d); return d; });
   let idx = 0;
   const paint = (el) => { el.innerHTML = esc(el.dataset.t).replace(/。/g, "。<br>"); };
-  // 采样只吐新生成的字，用户给的起笔 start 不在其中——每首开写前先把它填进去，
-  // 否则每首都会丢掉开头那个字（也正好把每首固定从用户输入起笔）。
-  const startPoem = (i) => { idx = i; els[i].dataset.t = start; paint(els[i]); };
+  // 采样只吐新生成的字，用户给的起笔 seed 不在其中——每首开写前先把它填进去，
+  // 否则每首都会丢掉开头那个字（也正好把每首固定从起笔开始）。
+  const startPoem = (i) => { idx = i; els[i].dataset.t = seed; paint(els[i]); };
   const feed = (ch) => { els[idx].dataset.t += ch; paint(els[idx]); };
   // 并行流式（自由模式）：三首全量文本一起来，逐首重渲
   const feedAll = (texts) => texts.forEach((t, i) => { if (els[i]) { els[i].dataset.t = t; paint(els[i]); } });
@@ -286,7 +300,7 @@ window.gen = async function gen() {
       if (form) {
         for (let i = 0; i < 3; i++) {              // 体裁 mask 在 JS 采样层，只能逐首
           startPoem(i);
-          await p.generateForm(start, form, { onToken: feed });
+          await p.generateForm(seed, form, { onToken: feed });
         }
       } else {
         feedAll([start, start, start]);            // 三首并行：总时长 ≈ 一首
@@ -368,9 +382,24 @@ Deno.serve({ port: PORT, hostname: "0.0.0.0" }, async (req) => {
     // 总时长 ≈ 一首（还白赚 GPU 内核的重复惩罚）；每个 chunk 回读点发一次
     // 全量三首（all 事件），几十字的全量重发比 diff 省心。
     // 体裁模式的韵脚/字数 mask 在 JS 采样层，只能逐首串行（poem/ch 事件）。
-    // form="5-4" 等 → 体裁约束生成；缺省自由生成。
-    const fp = (url.searchParams.get("form") || "").split("-").map(Number);
-    const form = fp.length === 2 && fp[0] && fp[1] ? { per: fp[0], lines: fp[1] } : null;
+    // form="5-4" 等 → 体裁约束；form="head-5|7" → 藏头（start 即藏头字，
+    // 4 字成绝句、8 字成律诗，每句首字强制）；缺省自由生成。
+    const fv = url.searchParams.get("form") || "";
+    let form = null;
+    if (fv.startsWith("head-")) {
+      const per = Number(fv.slice(5));
+      const heads = [...start];
+      if (per !== 5 && per !== 7) return Response.json({ error: "藏头只支持五言/七言" });
+      if (heads.length !== 4 && heads.length !== 8) {
+        return Response.json({ error: "藏头需要恰好 4 个字（绝句）或 8 个字（律诗）" });
+      }
+      form = { per, lines: heads.length, heads };
+    } else {
+      const fp = fv.split("-").map(Number);
+      form = fp.length === 2 && fp[0] && fp[1] ? { per: fp[0], lines: fp[1] } : null;
+    }
+    // 藏头的 prompt 只用首字（其余字由句首强制逐句落位）
+    const fs = form && form.heads ? form.heads[0] : start;
     if (url.searchParams.get("stream") === "1") {
       const enc = new TextEncoder();
       const body = new ReadableStream({
@@ -382,7 +411,7 @@ Deno.serve({ port: PORT, hostname: "0.0.0.0" }, async (req) => {
               await enqueue(async () => {
                 for (let i = 0; i < count; i++) {
                   send("poem", i);
-                  await m.poet.generateForm(start, form, { onToken: (ch) => send("ch", ch) });
+                  await m.poet.generateForm(fs, form, { onToken: (ch) => send("ch", ch) });
                 }
               });
             } else {
@@ -390,7 +419,7 @@ Deno.serve({ port: PORT, hostname: "0.0.0.0" }, async (req) => {
                 m.poet.generateBatch(start, count, { onProgress: (texts) => send("all", texts) }));
               send("all", poems);            // 最终版对齐（trim 后）
             }
-            send("done", { model: m.name, used: start });
+            send("done", { model: m.name, used: fs });
             console.log(`[${new Date().toLocaleTimeString()}] "${raw}"→"${start}" x${count} ${m.prefix} stream${form ? " form" : " batch"} ${Date.now() - t0}ms`);
           } catch (e) {
             send("error", String(e.message || e));
