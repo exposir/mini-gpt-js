@@ -592,7 +592,9 @@ export async function createPoet(meta, binBuffer, chars, extras = {}) {
   const KEEP = ["\n", "。", "，"].map((c) => (c in stoi ? stoi[c] : 0));
   // repPenalty 默认 2.0：实测扫参下重复率 8.7% → 1.5%，最贴近真诗的 1.9%。
   // 再加大（3.0 以上）会比真诗还“多样”，属于过度矫正，开始出现生硬的用字。
-  async function generateBatch(start, count = 1, { temperature = 0.6, topK = 5, maxNew = 0, repPenalty = 2.0 } = {}) {
+  // onProgress(texts)：每个 chunk 回读点回调一次当前各首全文——并行流式靠它。
+  // 传了 onProgress 时 chunk 缩小到 6：跳动更细，多几次回读的开销是毫秒级。
+  async function generateBatch(start, count = 1, { temperature = 0.6, topK = 5, maxNew = 0, repPenalty = 2.0, onProgress } = {}) {
     const nb = Math.min(count, MAXB);
     const ids0 = encodeS("\n" + start);
     const n0 = ids0.length;
@@ -614,8 +616,19 @@ export async function createPoet(meta, binBuffer, chars, extras = {}) {
 
     let cur = padded;
     let reached = 0;
-    for (let from = 0; from < limit; from += CHUNK) {
-      const to = Math.min(from + CHUNK, limit);
+    // 把第 b 序列解码成文本（到 upTo 为止，遇换行截断）——增量回调与收尾共用
+    const decodeRow = (b, upTo) => {
+      const seq = [];
+      for (let i = 0; i <= upTo && i < IDS; i++) {
+        const t = cur[b * IDS + i];
+        if (i >= n0 && t === NL) break;
+        seq.push(t);
+      }
+      return decodeS(seq).trim();
+    };
+    const step = onProgress ? 6 : CHUNK;
+    for (let from = 0; from < limit; from += step) {
+      const to = Math.min(from + step, limit);
       const enc = device.createCommandEncoder();
       const pass = enc.beginComputePass();
       for (let pos = from; pos < to; pos++) {
@@ -633,6 +646,7 @@ export async function createPoet(meta, binBuffer, chars, extras = {}) {
       cur = new Uint32Array(st.readIds.getMappedRange().slice(0));
       st.readIds.unmap();
       reached = to;
+      if (onProgress) onProgress(Array.from({ length: nb }, (_, b) => decodeRow(b, to)));
       // 所有序列都已收尾则提前结束
       let allDone = true;
       for (let b = 0; b < nb && allDone; b++) {
@@ -643,17 +657,7 @@ export async function createPoet(meta, binBuffer, chars, extras = {}) {
       if (allDone) break;
     }
 
-    const out = [];
-    for (let b = 0; b < nb; b++) {
-      const seq = [];
-      for (let i = 0; i <= reached && i < IDS; i++) {
-        const t = cur[b * IDS + i];
-        if (i >= n0 && t === NL) break;
-        seq.push(t);
-      }
-      out.push(decodeS(seq).trim());
-    }
-    return out;
+    return Array.from({ length: nb }, (_, b) => decodeRow(b, reached));
   }
 
   const generate = async (start, opts) => (await generateBatch(start, 1, opts))[0];

@@ -278,13 +278,19 @@ window.gen = async function gen() {
   // 否则每首都会丢掉开头那个字（也正好把每首固定从用户输入起笔）。
   const startPoem = (i) => { idx = i; els[i].dataset.t = start; paint(els[i]); };
   const feed = (ch) => { els[idx].dataset.t += ch; paint(els[idx]); };
+  // 并行流式（自由模式）：三首全量文本一起来，逐首重渲
+  const feedAll = (texts) => texts.forEach((t, i) => { if (els[i]) { els[i].dataset.t = t; paint(els[i]); } });
   try {
     if (mode === "local") {
       const p = await ensureLocal(key);
-      for (let i = 0; i < 3; i++) {
-        startPoem(i);
-        if (form) await p.generateForm(start, form, { onToken: feed });
-        else await p.generateStepwise(start, { onToken: feed });
+      if (form) {
+        for (let i = 0; i < 3; i++) {              // 体裁 mask 在 JS 采样层，只能逐首
+          startPoem(i);
+          await p.generateForm(start, form, { onToken: feed });
+        }
+      } else {
+        feedAll([start, start, start]);            // 三首并行：总时长 ≈ 一首
+        feedAll(await p.generateBatch(start, 3, { onProgress: feedAll }));
       }
     } else {
       const res = await fetch("/api/poem?model=" + key + "&start=" + encodeURIComponent(start) + "&count=3&stream=1" + (fv ? "&form=" + fv : ""));
@@ -297,11 +303,12 @@ window.gen = async function gen() {
         while ((sep = buf.indexOf("\\n\\n")) >= 0) {          // SSE 事件以空行分隔
           const ev = buf.slice(0, sep);
           buf = buf.slice(sep + 2);
-          const m = /event: (\\w+)\\ndata: (.*)/.exec(ev);
+          const m = /event: (\\w+)\\ndata: ([\\s\\S]*)/.exec(ev);
           if (!m) continue;
           const data = JSON.parse(m[2]);
           if (m[1] === "poem") startPoem(data);
           else if (m[1] === "ch") feed(data);
+          else if (m[1] === "all") feedAll(data);
           else if (m[1] === "error") throw new Error(data);
         }
       }
@@ -357,8 +364,10 @@ Deno.serve({ port: PORT, hostname: "0.0.0.0" }, async (req) => {
       });
     }
     if (!start) return Response.json({ error: "去掉不认识的字后什么都不剩了，换个词试试" });
-    // stream=1：SSE 逐字推送。三首改串行（逐字采样一次只能一首），
-    // 换「看着它写出来」的体验；不要流式的老路径（generateBatch 并行）保留。
+    // stream=1：SSE 流式。自由模式走 generateBatch 并行——三首同时长出，
+    // 总时长 ≈ 一首（还白赚 GPU 内核的重复惩罚）；每个 chunk 回读点发一次
+    // 全量三首（all 事件），几十字的全量重发比 diff 省心。
+    // 体裁模式的韵脚/字数 mask 在 JS 采样层，只能逐首串行（poem/ch 事件）。
     // form="5-4" 等 → 体裁约束生成；缺省自由生成。
     const fp = (url.searchParams.get("form") || "").split("-").map(Number);
     const form = fp.length === 2 && fp[0] && fp[1] ? { per: fp[0], lines: fp[1] } : null;
@@ -369,16 +378,20 @@ Deno.serve({ port: PORT, hostname: "0.0.0.0" }, async (req) => {
           const send = (ev, data) => controller.enqueue(enc.encode(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`));
           const t0 = Date.now();
           try {
-            await enqueue(async () => {
-              for (let i = 0; i < count; i++) {
-                send("poem", i);
-                const onToken = (ch) => send("ch", ch);
-                if (form) await m.poet.generateForm(start, form, { onToken });
-                else await m.poet.generateStepwise(start, { onToken });
-              }
-            });
+            if (form) {
+              await enqueue(async () => {
+                for (let i = 0; i < count; i++) {
+                  send("poem", i);
+                  await m.poet.generateForm(start, form, { onToken: (ch) => send("ch", ch) });
+                }
+              });
+            } else {
+              const poems = await enqueue(() =>
+                m.poet.generateBatch(start, count, { onProgress: (texts) => send("all", texts) }));
+              send("all", poems);            // 最终版对齐（trim 后）
+            }
             send("done", { model: m.name, used: start });
-            console.log(`[${new Date().toLocaleTimeString()}] "${raw}"→"${start}" x${count} ${m.prefix} stream ${Date.now() - t0}ms`);
+            console.log(`[${new Date().toLocaleTimeString()}] "${raw}"→"${start}" x${count} ${m.prefix} stream${form ? " form" : " batch"} ${Date.now() - t0}ms`);
           } catch (e) {
             send("error", String(e.message || e));
           }

@@ -202,12 +202,18 @@ window.gen = async function gen() {
   const paint = (el) => { el.innerHTML = esc(el.dataset.t).replace(/。/g, "。<br>"); };
   const startPoem = (i) => { idx = i; els[i].dataset.t = start; paint(els[i]); };
   const feed = (ch) => { els[idx].dataset.t += ch; paint(els[idx]); };
+  // 并行流式（自由模式）：三首全量文本一起来，逐首重渲
+  const feedAll = (texts) => texts.forEach((t, i) => { if (els[i]) { els[i].dataset.t = t; paint(els[i]); } });
   try {
     const p = await ensurePoet();
-    for (let i = 0; i < 3; i++) {
-      startPoem(i);
-      if (form) await p.generateForm(start, form, { onToken: feed });
-      else await p.generateStepwise(start, { onToken: feed });
+    if (form) {
+      for (let i = 0; i < 3; i++) {              // 体裁 mask 在 JS 采样层，只能逐首
+        startPoem(i);
+        await p.generateForm(start, form, { onToken: feed });
+      }
+    } else {
+      feedAll([start, start, start]);            // 三首并行：总时长 ≈ 一首
+      feedAll(await p.generateBatch(start, 3, { onProgress: feedAll }));
     }
     for (const el of els) {
       if (!el.dataset.t) continue;
