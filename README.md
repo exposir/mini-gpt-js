@@ -1,5 +1,7 @@
 # mini-gpt-js
 
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
 纯 JavaScript 从零实现的 GPT（nanoGPT 风格），一路从玩具做到 GPU 全栈：
 
 ```
